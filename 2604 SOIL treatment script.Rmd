@@ -1,0 +1,1529 @@
+#0. Clear memory and load packages
+```{r}
+rm(list = ls()) # clear memory
+library(tidyverse)
+library(broom.mixed) #for loop
+library(lme4)
+library(jtools)
+library(tidyr)
+library(ggpubr)#for large square brackets on my plot
+library(gridExtra)
+library(sjPlot) #for tab_model
+library(emmeans)#for getting means
+library(multcomp)
+library(multcompView)
+library(easystats)
+library(grid) #for making an empty grob
+library(cowplot) #got get.legend command
+soillabels <- c("1" = "Dermosol", "2" = "Sodosol")
+```
+#1. READ IN DATA AND FORMAT
+```{r}
+setwd("C:/Users/pfrench0/OneDrive - University of Tasmania/04 Grapes/04 Chapter 2 Soil structure/01 Data/00 Shared soil data PFrench")
+SOIL<- read.csv("soil_data.csv", header = TRUE, sep=",", check.names=FALSE, fileEncoding="UTF-8-BOM") 
+#Format class of each var
+library(dplyr)
+
+SOIL <- SOIL %>%
+  mutate(
+    across(c(panel_ID, soil, irrigation, cover, treatment, herbicide),
+           as.factor),
+    yearF = as.factor(year),
+    cover_dur = as.factor(year - 2020),
+    stab_ag_S = stab_ag / 100,
+    leg_bro = leg + bro,
+    PAWC = DP_0_10 + RAW_10_60 + DAW_60_200 + PAW_200_1500,
+    Ksat = if_else(Ksat > 1000, NA_real_, Ksat),
+    treat_code = case_when(
+      treatment == "Zero Nitrogen" ~ "H-low N-GP",
+      treatment == "Herbicide" & irrigation == "GP" ~ "H-20 N-GP",
+      treatment == "Herbicide" & irrigation == "S" ~ "H-20 N-S",
+      treatment == "Legume" & irrigation == "GP" ~ "L-low N-GP",
+      treatment == "Legume" & irrigation == "S" ~ "L-low N-S",
+      treatment == "Legume Grass" & irrigation == "GP" ~ "LG-low N-GP",
+      treatment == "Legume Grass" & irrigation == "S" ~ "LG-low N-S"
+    ),
+    treat_code = as.factor(treat_code),
+    mono_dm_ratio = if_else(dm == 0, 0, mono / dm),
+    leg_dm_ratio = if_else(dm == 0, 0, leg / dm),
+    mono_dm_ratio_prev1 = if_else(prev1_dm == 0, 0, prev1_mono / prev1_dm)
+  ) %>%
+  arrange(panel_ID, year) %>%
+  group_by(panel_ID) %>%
+  mutate(TOC_change = TOC - lag(TOC)) %>%
+  ungroup()
+
+
+#scale/center
+SOIL_S <- as.data.frame(SOIL)
+# Identify columns to scale
+cols_to_scale <- c("PMN", "TOC", "TN", "BD", "TP","PAWC", "DP_0_10", "RAW_10_60", "DAW_60_200", 
+"PAW_200_1500", "PWP", "AC", "Macro_0_1", "Macro_1_3", "mm3", "um300", 
+"um97", "um30", "um8.8", "um4.8", "um2.9","um1.4", "um.9", "um.29", "um.09", 
+ "Macro_tot", "dm", "cum_dm", "mono", "bro", "leg", "prev1_dm","prev2_dm","prev3_dm", "prev1_mono",
+"prev2_mono", "prev3_mono", "prev1_leg", "leg_bro", "TOC_change",
+"prev2_leg", "prev3_leg", "prev1_bro", "prev2_bro", "prev3_bro", "Ksat", "K_mm_hr_6","K_mm_hr_10", "KunDIF")
+
+# Scale selected columns
+SOIL_S[, cols_to_scale] <- lapply(SOIL_S[, cols_to_scale], scale)
+
+```
+
+#2. Inspect and edit data
+```{r}
+#histograms
+multi.hist(SOIL_S[,sapply(SOIL, is.numeric)], global = F)
+
+#pairs
+a <- pairs(SOIL[,sapply(SOIL, is.numeric)][c("DP_0_10", "PAWC")])
+#histogram
+hist(SOIL$mono_dm_ratio)
+
+# Remove missing values
+k_sat_vals <- na.omit(SOIL$Ksat)
+```
+#3. Treatment comparisons
+##3.1 TOC
+```{r}
+original_mean <- mean(SOIL$TOC, na.rm = TRUE)
+original_sd <- sd(SOIL$TOC, na.rm = TRUE)
+
+analyze_and_summarize <- function(df) {
+  years <- c(2023, 2024)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(TOC ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2023, SE_2023, cld_2023,
+           emmean_2024, SE_2024, cld_2024) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+results_table_TOC <- analyze_and_summarize(SOIL_S)
+results_table_TOC
+```
+##3.2 WSA
+```{r}
+original_mean <- mean(SOIL$stab_ag_S, na.rm = TRUE)
+original_sd <- sd(SOIL$stab_ag_S, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(stab_ag_S ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+       dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+results_table_stab_ag <- analyze_and_summarize(SOIL_S)
+results_table_stab_ag
+```
+
+##3.3 K_mm_hr_6
+```{r}
+original_mean <- mean(SOIL$K_mm_hr_6, na.rm = TRUE)
+original_sd <- sd(SOIL$K_mm_hr_6, na.rm = TRUE)
+
+# function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(K_mm_hr_6 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+results_table_K_mm_hr_6 <- analyze_and_summarize(SOIL_S)
+results_table_K_mm_hr_6
+
+```
+##3.4 K_mm_hr_10
+```{r}
+original_mean <- mean(SOIL$K_mm_hr_10, na.rm = TRUE)
+original_sd <- sd(SOIL$K_mm_hr_10, na.rm = TRUE)
+
+#function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(K_mm_hr_10 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+results_table_K_mm_hr_10 <- analyze_and_summarize(SOIL_S)
+results_table_K_mm_hr_10
+
+```
+## 3.5 KunDIF
+```{r}
+original_mean <- mean(SOIL$KunDIF, na.rm = TRUE)
+original_sd <- sd(SOIL$KunDIF, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(KunDIF ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+results_table_KunDIF <- analyze_and_summarize(SOIL_S)
+results_table_KunDIF
+
+```
+##3.6 Pores 
+### - um.29
+```{r}
+original_mean <- mean(SOIL$um.29, na.rm = TRUE)
+original_sd <- sd(SOIL$um.29, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(um.29 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+results_table_um.29 <- analyze_and_summarize(SOIL_S)
+results_table_um.29
+
+```
+### - um.9
+```{r}
+original_mean <- mean(SOIL$um.9, na.rm = TRUE)
+original_sd <- sd(SOIL$um.9, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(um.9 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+results_table_um.9 <- analyze_and_summarize(SOIL_S)
+results_table_um.9
+
+```
+### - um1.4
+```{r}
+original_mean <- mean(SOIL$um1.4, na.rm = TRUE)
+original_sd <- sd(SOIL$um1.4, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(um1.4 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_um1.4 <- analyze_and_summarize(SOIL_S))
+```
+
+### - um2.9
+```{r}
+original_mean <- mean(SOIL$um2.9, na.rm = TRUE)
+original_sd <- sd(SOIL$um2.9, na.rm = TRUE)
+
+#analysis function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(um2.9 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+results_table_um2.9 <- analyze_and_summarize(SOIL_S)
+results_table_um2.9
+
+```
+### - um4.8
+```{r}
+original_mean <- mean(SOIL$um4.8, na.rm = TRUE)
+original_sd <- sd(SOIL$um4.8, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(um4.8 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+       dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_um5.8 <- analyze_and_summarize(SOIL_S))
+```
+
+### - um8.8
+```{r}
+original_mean <- mean(SOIL$um8.8, na.rm = TRUE)
+original_sd <- sd(SOIL$um8.8, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(um8.8 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_um8.8 <- analyze_and_summarize(SOIL_S))
+```
+### - um30
+```{r}
+original_mean <- mean(SOIL$um30, na.rm = TRUE)
+original_sd <- sd(SOIL$um30, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(um30 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_um30 <- analyze_and_summarize(SOIL_S))
+```
+### - um97
+```{r}
+original_mean <- mean(SOIL$um97, na.rm = TRUE)
+original_sd <- sd(SOIL$um97, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(um97 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_um97 <- analyze_and_summarize(SOIL_S))
+```
+
+### - um300
+```{r}
+original_mean <- mean(SOIL$um300, na.rm = TRUE)
+original_sd <- sd(SOIL$um300, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(um300 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_um300 <- analyze_and_summarize(SOIL_S))
+```
+
+### - mm3
+```{r}
+original_mean <- mean(SOIL$mm3, na.rm = TRUE)
+original_sd <- sd(SOIL$mm3, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(mm3 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_mm3 <- analyze_and_summarize(SOIL_S))
+```
+#3.7 Ksat
+```{r}
+original_mean <- mean(SOIL$Ksat, na.rm = TRUE)
+original_sd <- sd(SOIL$Ksat, na.rm = TRUE)
+
+#function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(Ksat ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_Ksat <- analyze_and_summarize(SOIL_S))
+```
+
+# 3.8 Bulk Density
+```{r}
+original_mean <- mean(SOIL$BD, na.rm = TRUE)
+original_sd <- sd(SOIL$BD, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(BD ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_BD <- analyze_and_summarize(SOIL_S))
+```
+#3.9 Soil Water limits
+### - DP_10
+```{r}
+original_mean <- mean(SOIL$DP_0_10, na.rm = TRUE)
+original_sd <- sd(SOIL$DP_0_10, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(DP_0_10 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_DP_10 <- analyze_and_summarize(SOIL_S))
+```
+
+### - RAW
+```{r}
+original_mean <- mean(SOIL$RAW_10_60, na.rm = TRUE)
+original_sd <- sd(SOIL$RAW_10_60, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(RAW_10_60 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_tableRAW_10_60 <- analyze_and_summarize(SOIL_S))
+```
+### - DAW_60_200
+```{r}
+original_mean <- mean(SOIL$DAW_60_200, na.rm = TRUE)
+original_sd <- sd(SOIL$DAW_60_200, na.rm = TRUE)
+
+#analysis  function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(DAW_60_200 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_DAW_60_200 <- analyze_and_summarize(SOIL_S))
+```
+### - PAW_200_1500
+```{r}
+original_mean <- mean(SOIL$PAW_200_1500, na.rm = TRUE)
+original_sd <- sd(SOIL$PAW_200_1500, na.rm = TRUE)
+
+#PAW function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(PAW_200_1500 ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_PAW_200_1500<- analyze_and_summarize(SOIL_S))
+```
+
+### - PAWC_10
+```{r}
+original_mean <- mean(SOIL$PAWC, na.rm = TRUE)
+original_sd <- sd(SOIL$PAWC, na.rm = TRUE)
+
+#function
+analyze_and_summarize <- function(df) {
+  years <- c(2021, 2022, 2023)
+  soils <- c(1, 2)
+  soil_names <- c("Dermosol", "Sodosol")
+  
+  results_list <- list()
+  
+  for (s in soils) {
+    for (y in years) {
+      # Filter data for current soil and year
+      subset_data <- df %>% filter(soil == s, year == y)
+      
+      # Perform GLM
+      glm_result <- glm(PAWC ~ treat_code, data = subset_data, na.action = na.exclude)
+      
+      # Calculate means and SE
+      emm <- emmeans(glm_result, ~ treat_code)
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+      
+      # Store results and reverse scaling
+      results <- as.data.frame(cld_result) %>%
+        dplyr::select(treat_code, emmean, SE, .group) %>%
+        dplyr::rename(cld = .group) %>%
+        mutate(
+          year = y, 
+          Soil = soil_names[s],
+          emmean = emmean * original_sd + original_mean,
+          SE = SE * original_sd
+        )
+      
+      results_list[[paste(soil_names[s], y, sep = "_")]] <- results
+    }
+  }
+  
+  # Combine all results
+  final_results <- bind_rows(results_list)
+  
+  # Create wide format table
+  wide_results <- final_results %>%
+    pivot_wider(
+      id_cols = c(Soil, treat_code),
+      names_from = year,
+      values_from = c(emmean, SE, cld),
+      names_sep = "_"
+    ) %>%
+    dplyr::select(Soil, treat_code, 
+           emmean_2021, SE_2021, cld_2021,
+           emmean_2022, SE_2022, cld_2022,
+           emmean_2023, SE_2023, cld_2023) %>%
+    arrange(Soil, treat_code)
+  
+  return(wide_results)
+}
+
+# Use the function
+print(results_table_PAWC <- analyze_and_summarize(SOIL_S))
+```
+# 4. Compare water holding capacity of two soils
+```{r}
+SOIL$total_PAW<-SOIL$RAW_10_60+SOIL$DAW_60_200+SOIL$PAW_200_1500
+
+SOIL$RAW_DAW<-SOIL$RAW_10_60+SOIL$DAW_60_200
+
+theta33 <- SOIL %>%
+  filter(soil == "1", year == 2023) %>%
+  summarise(theta33 = mean(Q33kPa, na.rm = TRUE))
+theta33
+
+paw_table <- SOIL %>%
+  filter(soil %in% c("1", "2"),
+         year %in% c(2021, 2022, 2023)) %>%
+  group_by(soil, year) %>%
+  summarise(mean_PAW = mean(total_PAW, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = year, values_from = mean_PAW) %>%
+  rename(
+    Year1 = !!as.name(as.character(2021)),
+    Year2 = !!as.name(as.character(2022)),
+    Year3 = !!as.name(as.character(2023))
+  )
+
+RAW_DAW_table <- SOIL %>%
+  filter(soil %in% c("1", "2"),
+         year %in% c(2021, 2022, 2023)) %>%
+  group_by(soil, year) %>%
+  summarise(mean_RAW_DAW = mean(RAW_DAW, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = year, values_from = mean_RAW_DAW) %>%
+  rename(
+    Year1 = !!as.name(as.character(2021)),
+    Year2 = !!as.name(as.character(2022)),
+    Year3 = !!as.name(as.character(2023))
+  )
+
+print(RAW_DAW_table)
+```
