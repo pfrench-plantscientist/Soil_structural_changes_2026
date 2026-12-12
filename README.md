@@ -1,6 +1,6 @@
 # Soil_structural_changes_2026
 Repository for the manuscript:  
-*"Soil structural changes in response to living mulch biomass and composition in two Tasmanian vineyard soils"*  
+*"Living mulch biomass and composition differentially influence structure and hydraulic conductivity in two Tasmanian vineyard soils"*  
 (under review)
 
 ## Overview
@@ -9,7 +9,7 @@ This repository contains the code and data used in the analysis of soil structur
 
 ## Directory structure
 
-- `2604_SOIL_data/`  
+- `2610_SOIL_data/`  
   - Raw and cleaned data used in the analyses.
 - `2612 SOIL script.Rmd/`  
   - R script for data cleaning and statistical modelling with living mulch biomass and treatments as independent variables
