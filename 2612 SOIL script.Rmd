@@ -1,0 +1,2782 @@
+#0. Clear memory and load packages
+```{r}
+rm(list = ls()) # clear memory
+library(tidyverse)
+
+library(cowplot)
+library(gridExtra)
+library(GGally)
+
+library(lme4)
+library(glmmTMB)
+
+library(jtools)
+library(sjPlot)
+library(ggeffects)
+
+library(emmeans)
+library(multcomp)
+library(multcompView)
+
+library(easystats)
+library(performance)
+library(car)
+
+library(purrr)
+library(tibble)
+
+library(ggnewscale)
+library(ggh4x) #for nested facet
+```
+#1. READ IN DATA AND FORMAT
+```{r}
+setwd("C:/Users/pfrench0/OneDrive - University of Tasmania/04 Grapes/04 Chapter 2 Soil structure/01 Data/09 Data combined")
+SOIL<- read.csv("2610_soil_data.csv", header = TRUE, sep=",", check.names=FALSE, fileEncoding="UTF-8-BOM") 
+
+soillabels <- c("1" = "Dermosol", "2" = "Sodosol")
+
+coverlabels <- c(
+  "H" = "Herbicide",
+  "L" = "Legume",
+  "LG" = "Legume Grass"
+)
+
+SOIL <- SOIL %>%
+  mutate(
+    panel_ID   = factor(panel_ID),
+    N_rate     = factor(N_rate),
+    month      = factor(month),
+    soil            = factor(soil, levels = c("1", "2"), labels = soillabels),
+    cover           = factor(cover, levels = c("H", "L", "LG"), labels = coverlabels),
+    irrigation = factor(irrigation, levels = c("GP", "S")),
+
+    treatment  = factor(treatment),
+    herbicide  = factor(herbicide),
+    yearF      = factor(year),
+    cover_dur  = factor(year - 2020),
+
+    WSA_S      = stab_ag / 100,
+    leg_bro    = leg + bro,
+
+    PAWC       = DP_0_10 + RAW_10_60 + DAW_60_200 + PAW_200_1500,
+
+    treat_code = case_when(
+      treatment == "Zero Nitrogen" ~ "H-low N-GP",
+      treatment == "Herbicide" & irrigation == "GP" ~ "H-20 N-GP",
+      treatment == "Herbicide" & irrigation == "S"  ~ "H-20 N-S",
+      treatment == "Legume" & irrigation == "GP"    ~ "L-low N-GP",
+      treatment == "Legume" & irrigation == "S"     ~ "L-low N-S",
+      treatment == "Legume Grass" & irrigation == "GP" ~ "LG-low N-GP",
+      treatment == "Legume Grass" & irrigation == "S"  ~ "LG-low N-S"
+    ),
+
+    treat_code = factor(treat_code),
+    KunDIF = abs(KunDIF),
+
+    mono_dm_ratio = if_else(dm == 0, 0, mono / dm),
+    leg_dm_ratio  = if_else(dm == 0, 0, leg / dm),
+
+    mono_dm_ratio_prev1 = if_else(
+      prev1_dm == 0,
+      0,
+      prev1_mono / prev1_dm
+    ),
+
+    cum_mono_dm_ratio = if_else(
+      cum_dm == 0,
+      0,
+      cum_mono / cum_dm
+    ),
+
+    cum_leg_dm_ratio = if_else(
+      cum_dm == 0,
+      0,
+      cum_leg / cum_dm
+    )
+  ) %>%
+  rename(WSA = stab_ag) %>%
+  arrange(panel_ID, year) %>%
+  group_by(panel_ID) %>%
+  mutate(
+    TOC_change = TOC - lag(TOC)
+  ) %>%
+  ungroup()
+
+SOIL$cum_dm_S <- scale(SOIL$cum_dm)
+
+SOIL_bio <- SOIL %>%
+  filter(cover != "Herbicide")
+```
+
+#2. Inspect data
+```{r}
+#make subsets of SOIL
+df_subset<- SOIL%>% 
+   dplyr::select( -(1:2),-(4), -(9), -(59:87),-(97:106), -(112:116))
+
+df_subset1<- df_subset%>% 
+   dplyr::select( TOC, WSA)%>% 
+  tidyr::drop_na()
+
+df_subset2<- df_subset%>% 
+   dplyr::select(Ksat,Ksat_0.1, K_mm_hr_6, K_mm_hr_10, KunDIF)%>% 
+  tidyr::drop_na()
+
+df_subset3<- df_subset%>% 
+   dplyr::select(39:49)%>% 
+  tidyr::drop_na()
+
+df_subset4<- df_subset%>% 
+   dplyr::select( BD, DP_0_10, RAW_10_60, DAW_60_200, PAW_200_1500, PAWC)%>% 
+  tidyr::drop_na()
+
+
+# Plot with ASD
+asd_1 <- ggpairs(df_subset1, cardinality_threshold = 37)
+asd_1
+asd_2 <- ggpairs(df_subset2, cardinality_threshold = 37)
+asd_2
+asd_3 <- ggpairs(df_subset3, cardinality_threshold = 37)
+asd_3
+asd_4 <- ggpairs(df_subset4, cardinality_threshold = 37)
+asd_4
+
+#make subsets of SOIL_bio
+df_subset<- SOIL_bio%>% 
+   dplyr::select( (3),(5),(7),(8),(10:11), (14:15), (41:88),(92:96),(111), (116))
+
+df_subset1<- df_subset%>% 
+   dplyr::select( TOC, WSA)%>% 
+  tidyr::drop_na()
+
+df_subset2<- df_subset%>% 
+   dplyr::select( K_mm_hr_6, K_mm_hr_10, KunDIF)%>% 
+  tidyr::drop_na()
+
+df_subset3<- df_subset%>% 
+   dplyr::select(11:21)%>% 
+  tidyr::drop_na()
+
+df_subset4<- df_subset%>% 
+   dplyr::select(Ksat, BD, DP_0_10, RAW_10_60, DAW_60_200, PAW_200_1500, PAWC)%>% 
+  tidyr::drop_na()
+
+df_subset5<- SOIL_bio%>% 
+   dplyr::select(113:114)%>% 
+  tidyr::drop_na()
+
+
+# Plot with ASD
+asd_1 <- ggpairs(df_subset1, cardinality_threshold = 37)
+asd_1
+asd_2 <- ggpairs(df_subset2, cardinality_threshold = 37)
+asd_2
+asd_3 <- ggpairs(df_subset3, cardinality_threshold = 37)
+asd_3
+asd_4 <- ggpairs(df_subset4, cardinality_threshold = 37)
+asd_4
+asd_5 <- ggpairs(df_subset5, cardinality_threshold = 37)
+asd_5
+
+
+```
+# 2.1 Removing erroneous data and scaling data
+```{r}
+# Variables to scale
+cols_to_scale <- c(
+"PMN", "TOC", "TN", "BD", "TP", "PAWC",
+"DP_0_10", "RAW_10_60", "DAW_60_200", "PAW_200_1500",
+"PWP", "AC", "Macro_0_1", "Macro_1_3",
+"mm3", "um300", "um97", "um30",
+"um8.8", "um4.8", "um2.9", "um1.4",
+"um.9", "um.29", "um.09", "Macro_tot",
+"dm", "cum_dm", "mono", "bro", "leg",
+"prev1_dm", "prev2_dm", "prev3_dm",
+"prev1_mono", "prev2_mono", "prev3_mono",
+"prev1_leg", "prev2_leg", "prev3_leg",
+"prev1_bro", "prev2_bro", "prev3_bro",
+"leg_bro", "TOC_change",
+"Ksat", "K_mm_hr_6", "K_mm_hr_10", "KunDIF"
+)
+
+# Function to clean datasets
+clean_soil <- function(dat, remove_row) {
+
+dat <- dat %>%
+mutate(
+K_mm_hr_6 = if_else(between(K_mm_hr_6, 0, 15), K_mm_hr_6, NA_real_),
+K_mm_hr_10 = if_else(between(K_mm_hr_10, 0, 300), K_mm_hr_10, NA_real_),
+KunDIF = if_else(between(KunDIF, 0, 100), KunDIF, NA_real_),
+BD = if_else(BD > 1.6, NA_real_, BD),
+  Ksat       = if_else(Ksat > 500, NA_real_, Ksat)
+)
+
+dat <- dat[-remove_row, ]
+
+dat <- dat %>%
+mutate(
+irrigation = droplevels(irrigation),
+cover = droplevels(cover)
+) %>%
+as.data.frame()
+
+dat
+}
+
+# Clean datasets
+SOIL <- clean_soil(SOIL, remove_row = 362)
+
+SOIL_bio <- clean_soil(SOIL_bio, remove_row = 242)
+
+# Scaled versions
+SOIL_S <- SOIL
+SOIL_S[, cols_to_scale] <- lapply(
+SOIL_S[, cols_to_scale],
+scale
+)
+
+# Variables available in SOIL_bio
+cols_to_scale_bio <- intersect(
+cols_to_scale,
+names(SOIL_bio)
+)
+
+SOIL_bio_S <- SOIL_bio
+SOIL_bio_S[, cols_to_scale_bio] <- lapply(
+SOIL_bio_S[, cols_to_scale_bio],
+scale
+)
+```
+#---------------------------
+#Treatment analyses
+#---------------------------
+#3 TOC, WSA and BD
+```{r}
+# TOC
+# mixed effects model
+#single level of irrigation measured
+#tested soil as random factor, fixed factor and excluded it entirely. Main effect remained constant in all models.
+Tfit_TOC<-lmer(TOC~ cover+soil + (1|yearF) +(1|panel_ID), data = SOIL )
+
+## WSA
+# mixed effects model
+#no interaction
+Tfit_WSA<-lmer(WSA~ cover+ soil + (1|yearF) +(1|panel_ID), data = SOIL )
+
+## Bulk Density
+#no interaction between cover and soil
+Tfit_BD<-lmer(BD~ cover+ soil+ irrigation + (1|yearF) +(1|panel_ID)  , data = SOIL ) 
+```
+##3.1 TOC, WSA, BD table (Table 3)
+```{r}
+
+# Common settings
+
+table_css <- list(
+  css.table = "font-size: 10pt; width: 100%;",
+  css.thead = "font-size: 10pt;",
+  css.tbody = "font-size: 10pt;",
+  css.firsttablecol = "font-size: 10pt;")
+
+# First row: three models
+
+tab_row1 <- tab_model(Tfit_TOC, Tfit_WSA, Tfit_BD, 
+ pred.labels = c(
+"Legume",
+"Legume Grass",
+ "Site - Sodosol", "Irrigation"),
+                      
+dv.labels = c(
+  "TOC",
+  "WSA",
+  "BD") ,
+
+   show.intercept = FALSE,
+show.df = TRUE,
+show.se = TRUE,
+  show.ci = FALSE,
+  show.p = TRUE,
+  show.r2 = TRUE,
+  show.icc = FALSE,
+  show.re.var = FALSE,
+  show.ngroups = FALSE,
+  show.obs = TRUE,
+  show.aic = FALSE,
+  show.aicc = FALSE,
+  show.loglik = FALSE,
+  show.dev = FALSE,
+  show.fstat = FALSE,
+  CSS = table_css
+)
+
+# -----------------------------
+# Extract table HTML
+# -----------------------------
+
+row1_html <- tab_row1$page.content
+
+# -----------------------------
+# Assemble A4 landscape page
+# -----------------------------
+
+html <- paste0(
+"<!DOCTYPE html>
+<html>
+<head>
+<meta charset='UTF-8'>
+
+<style>
+
+@page {
+  size: A4 landscape;
+  margin: 6mm;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 10pt;
+}
+
+.layout {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.layout > tbody > tr > td {
+  width: 100%;
+  vertical-align: top;
+  padding: 0 0 5mm 0;
+}
+
+.layout table {
+  width: 100% !important;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 10pt !important;
+}
+
+.layout table th,
+.layout table td {
+  font-size: 10pt !important;
+  padding: 2px 3px !important;
+  line-height: 1.0 !important;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+.layout table th:first-child,
+.layout table td:first-child {
+  width: 27%;
+}
+
+</style>
+</head>
+
+<body>
+
+<table class='layout'>
+
+<tr>
+<td>
+",
+row1_html,
+"
+</td>
+</tr>
+
+<tr>
+<td>
+")
+
+writeLines(
+  html,
+  "TOC_treat.html"
+)
+
+browseURL(
+  normalizePath("TOC_treat.html")
+)
+
+rmarkdown::pandoc_convert(
+  input = "TOC_treat.html",
+  from = "html",
+  to = "docx",
+  output = "TOC_treat.docx"
+)
+
+browseURL(
+  normalizePath("TOC_treat.docx")
+)
+
+```
+##3.2.1 WSA vs TOC
+```{r}
+#no interaction between site and TOC)
+Tfit1<-lm(WSA ~ TOC + soil, data = SOIL, na.action = na.exclude)
+tab_model(
+  Tfit1,
+  show.intercept = FALSE,
+  show.ci = FALSE,
+  show.se = TRUE,
+  show.df = TRUE,
+  file = "TOC_on_WSA_table.doc"
+)
+
+
+WSA_TOC_plot<-SOIL%>%
+  filter(!is.na(soil)) %>%
+  ggplot(aes(y = WSA, x = TOC)) +
+  geom_point(alpha = 0.7) +
+  facet_wrap(~ soil) +
+  labs(
+    y = "Water-stable aggregates (%)",
+    x = "Total organic carbon (%)"
+  ) +
+  theme_test(base_size = 10) +
+  theme(
+    text = element_text(
+      family = "Helvetica",
+      size = 10
+    ))
+
+WSA_TOC_plot
+ggsave(  filename = "WSA_TOC.jpeg",  plot = WSA_TOC_plot,  device = "jpeg",  width = 84,  height = 84,  units = "mm",  dpi = 600, bg = "white")
+
+```
+# 4. Conductivity 
+##4.1 K_mm_hr_6
+```{r}
+# no interaction between cover and soil
+Tfit_Kun60_gamma <- glmmTMB(
+  K_mm_hr_6~ cover+soil+irrigation  +(1|yearF),
+  family = Gamma(link = "log"),
+  data = SOIL)#removed panel_ID because causing singularity
+df.residual(Tfit_Kun60_gamma)
+
+##4.2 K_mm_hr_10
+#removed panel_ID because it's variance was ~ 0, leading to a singular model
+Tfit_Kun10_gamma <- glmmTMB(
+  K_mm_hr_10~ cover+soil+irrigation  +(1|yearF),
+  family = Gamma(link = "log"),
+  data = SOIL)
+df.residual(Tfit_Kun10_gamma)
+
+## 4.3 KunDIF
+# no interaction between cover and soil
+
+Tfit_KunDIF_gamma <- glmmTMB(
+  KunDIF~ cover+soil+irrigation  +(1|yearF),
+  family = Gamma(link = "log"),
+  data = SOIL)
+df.residual(Tfit_KunDIF_gamma)
+
+```
+
+##4.4 Ksat 
+```{r}
+#skewed data so used gamma, year removed as low variance lead to singular model
+Tfit_Ksat_gamma <- glmmTMB(
+  Ksat ~ cover * soil + irrigation ,
+  family = Gamma(link = "log"),
+  data = SOIL)
+
+df.residual(Tfit_Ksat_gamma)
+
+#getting cld for plot
+emm <- emmeans(Tfit_Ksat_gamma, ~ cover | soil )
+      cld_result <- cld(emm, Letters = letters, adjust = "sidak", alpha = 0.05, reversed = TRUE)
+cld_result
+
+```
+##4.4.1 Plot Ksat
+```{r}
+library(stringr)
+
+# Enter or extract the CLD results
+cld_result <- tibble(
+  soil = c("1", "1", "1", "2", "2", "2"),
+  cover = c("L", "LG", "H", "LG", "L", "H"),
+  emmean = c(5.59, 5.53, 4.65, 5.45, 5.40, 5.37),
+  .group = c("a", "a", "b", "a", "a", "a")
+) %>%
+  mutate(
+    .group = str_trim(.group)
+  )
+cld_result <- tibble(
+  soil = c(
+    "Dermosol", "Dermosol", "Dermosol",
+    "Sodosol", "Sodosol", "Sodosol"
+  ),
+  cover = c(
+    "Legume", "Legume Grass", "Herbicide",
+    "Legume Grass", "Legume", "Herbicide"
+  ),
+  .group = c("a", "a", "b", "a", "a", "a")
+) %>%
+  mutate(
+    soil = factor(
+      soil,
+      levels = levels(SOIL$soil)
+    ),
+    cover = factor(
+      cover,
+      levels = levels(SOIL$cover)
+    )
+  )
+
+# Position letters above the observed data in each cover × soil combination
+cld_labels <- SOIL %>%
+  group_by(soil, cover) %>%
+  summarise(
+    y_position = max(Ksat, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  left_join(
+    cld_result %>% dplyr::select(soil, cover, .group),
+    by = c("soil", "cover")
+  ) %>%
+  mutate(
+    y_position = y_position + 0.08 * diff(range(SOIL$Ksat, na.rm = TRUE))
+  )
+
+Ksat_plot <- ggplot(
+  SOIL,
+  aes(x = cover, y = Ksat, fill = cover)
+) +
+  geom_boxplot(
+    outlier.shape = NA,
+    alpha = 0.7,
+    width = 0.6
+  ) +
+  geom_jitter(
+    width = 0.15,
+    size = 1.2,
+    alpha = 0.6,
+    color = "black"
+  ) +
+  geom_text(
+    data = cld_labels,
+    aes(
+      x = cover,
+      y = y_position,
+      label = .group
+    ),
+    inherit.aes = FALSE,
+    size = 4,
+    vjust = 0
+  ) +
+  facet_grid(. ~ soil) +
+  labs(
+    x = "Soil cover",
+    y = expression(paste(
+     "Saturated hydraulic conductivity (", K[sat], ", mm h"^{-1}, ")"
+    )),
+    fill = "Soil Cover"
+  ) +
+  scale_fill_grey(start = 0.7, end = 0.2) +
+  theme_test(base_size = 11) +
+  theme(
+    legend.position = "none",
+    strip.background = element_rect(
+      fill = "grey90",
+      colour = "grey50"
+    ),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    text = element_text(size = 11)
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0.05, 0.15))
+  )
+
+Ksat_plot
+ggsave(  filename = "Ksat.jpeg",  plot = Ksat_plot,  device = "jpeg",  width = 234,  height = 184,  units = "mm",  dpi = 600, bg = "white")
+
+``` 
+
+## 4.5 Conductivity table (S5)
+```{r}
+
+# Common settings
+
+table_css <- list(
+  css.table = "font-size: 10pt; width: 100%;",
+  css.thead = "font-size: 10pt;",
+  css.tbody = "font-size: 10pt;",
+  css.firsttablecol = "font-size: 10pt;")
+
+# First row: 4 models
+
+tab_row1 <- tab_model(
+Tfit_Kun60_gamma,
+Tfit_Kun10_gamma,Tfit_KunDIF_gamma, Tfit_Ksat_gamma,
+
+pred.labels = c(
+"Legume",
+"Legume Grass",
+ "Sodosol", "Irrigation","Legume x Sodosol",  "Legume Grass x Sodosol"),
+                      
+dv.labels = c(
+  "K<sub>un-60</sub><sup>b</sup>",
+  "K<sub>un-10</sub><sup>b</sup>",
+  "K<sub>un-60-10</sub><sup>a</sup>","K<sub>sat</sub><sup>b</sup>"),
+
+    show.intercept = FALSE,
+show.df = FALSE,
+show.se = TRUE,
+  show.ci = FALSE,
+  show.p = TRUE,
+  show.r2 = TRUE,
+  show.icc = FALSE,
+  show.re.var = FALSE,
+  show.ngroups = FALSE,
+  show.obs = TRUE,
+  show.aic = FALSE,
+  show.aicc = FALSE,
+  show.loglik = FALSE,
+  show.dev = FALSE,
+  show.fstat = FALSE,
+  CSS = table_css
+)
+
+# -----------------------------
+# Extract table HTML
+# -----------------------------
+
+row1_html <- tab_row1$page.content
+
+# -----------------------------
+# Assemble A4 landscape page
+# -----------------------------
+
+html <- paste0(
+"<!DOCTYPE html>
+<html>
+<head>
+<meta charset='UTF-8'>
+
+<style>
+
+@page {
+  size: A4 landscape;
+  margin: 6mm;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: \"Times New Roman\", Times, serif;
+  font-size: 8pt;
+}
+
+.layout {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.layout > tbody > tr > td {
+  width: 100%;
+  vertical-align: top;
+  padding: 0 0 5mm 0;
+}
+
+.layout table {
+width: 100% !important;
+border-collapse: collapse;
+}
+
+.layout table th,
+.layout table td {
+padding: 2px 3px !important;
+line-height: 1.0 !important;
+word-wrap: break-word;
+overflow-wrap: anywhere;
+width: auto !important;
+}
+
+
+</style>
+</head>
+
+<body>
+
+<table class='layout'>
+
+<tr>
+<td>
+",
+row1_html,
+"
+</td>
+</tr>
+
+</table>
+
+</body>
+</html>"
+)
+
+writeLines(
+  html,
+  "KunKsat_treat.html"
+)
+
+browseURL(
+  normalizePath("KunKsat_treat.html")
+)
+
+rmarkdown::pandoc_convert(
+  input = "KunKsat_treat.html",
+  from = "html",
+  to = "docx",
+  output = "KunKsat_treat.docx"
+)
+
+browseURL(
+  normalizePath("KunKsat_treat.docx")
+)
+
+```
+#5. Pores 
+```{r}
+##5.1 - um.29
+#skewed so used scaled data,  no interaction between soil and cover. panel_ID removed as had no variance and causing singularity
+Tfit.29<-lmer(um.29~ cover+soil + irrigation+ (1|yearF), data = SOIL )
+
+##5.2 - um.9
+#skewed so used scaled data,  no interaction between soil and cover. panel_ID removed as had no variance and causing singularity
+
+Tfit.9<-lmer(um.9~ cover+soil + irrigation+ (1|yearF) , data = SOIL )  
+
+##5.3 - um1.4
+
+# no interaction between soil and cover. panel_ID removed as had no variance and causing singularity
+
+Tfit1.4<-lmer(um1.4~ cover+soil + irrigation+  (1|yearF) , data = SOIL ) 
+
+##5.4 - um2.9
+# no interaction between soil and cover
+Tfit2.9<-lmer(um2.9~ cover+soil +irrigation+  (1|yearF)+(1|panel_ID) , data = SOIL) 
+
+##5.5 - um4.8
+# no interaction between soil and cover
+Tfit4.8<-lmer(um4.8~ cover+soil + irrigation+  (1|yearF)+(1|panel_ID)  , data = SOIL ) 
+
+##5.6 - um8.8
+#panel_ID causing singluarity,  no interaction between soil and cover
+Tfit8.8<-lmer(um8.8~ cover+soil + irrigation +  (1|yearF), data = SOIL) 
+
+##5.7 - um30
+
+#skewed so used gamma,  no interaction between soil and cover
+Tfit30_gamma <- glmmTMB(
+  um30 ~ cover + soil +  irrigation+(1|yearF) + (1 | panel_ID),
+  family = Gamma(link = "log"),
+  data = SOIL
+)
+
+##5.8 - um97
+ #no interaction between soil and cover
+Tfit97_gamma <- glmmTMB(
+  um97 ~ cover + soil +  irrigation+(1|yearF) + (1 | panel_ID),
+  family = Gamma(link = "log"),
+  data = SOIL
+)
+
+##5.9 - um300 - 
+#skewed data so used gamma,  no interaction between soil and cover
+Tfit300_gamma <- glmmTMB(
+  um300 ~ cover + soil + irrigation +(1|yearF)+ (1 | panel_ID),
+  family = Gamma(link = "log"),
+  data = SOIL)
+
+##5.11 - mm3 
+#skewed data so used gamma, no interaction between soil and cover
+Tfitmm3_gamma <- glmmTMB(
+  mm3 ~ cover + soil + irrigation  +(1 | panel_ID),
+  family = Gamma(link = "log"),
+  data = SOIL
+)
+```
+## 5.12 Pore table (S7)
+```{r}
+# -----------------------------
+# Common settings
+# -----------------------------
+
+table_css <- list(
+  css.table = "font-size: 10pt; width: 100%;",
+  css.thead = "font-size: 10pt;",
+  css.tbody = "font-size: 10pt;",
+  css.firsttablecol = "font-size: 10pt;"
+)
+
+# -----------------------------
+# First row: four models
+# -----------------------------
+
+tab_row1 <- tab_model(
+  Tfit.29,
+  Tfit.9,
+  Tfit1.4,
+  Tfit2.9,
+  Tfit4.8,
+ 
+  
+  pred.labels = c(
+"Legume",
+"Legume Grass",
+ "Sodosol", "Irrigation"), 
+  
+
+  dv.labels = c(
+  "0.29&micro;m<sup>a</sup>",
+  "0.9&micro;m<sup>a</sup>",
+  "1.4&micro;m<sup>a</sup>",
+  "2.9&micro;m<sup>a</sup>",
+  "4.8&micro;m<sup>a</sup>"
+),
+
+  show.intercept = FALSE,
+show.se = TRUE,
+  show.ci = FALSE,
+  show.p = TRUE,
+  show.r2 = TRUE,
+  show.icc = FALSE,
+  show.re.var = FALSE,
+  show.ngroups = FALSE,
+  show.obs = TRUE,
+  show.aic = FALSE,
+  show.aicc = FALSE,
+  show.loglik = FALSE,
+  show.dev = FALSE,
+  show.fstat = FALSE,
+digits = 3,
+  CSS = table_css
+)
+
+# -----------------------------
+# Second row: two models
+# -----------------------------
+
+tab_row2 <- tab_model(Tfit8.8,Tfit30_gamma, Tfit97_gamma, Tfit300_gamma, Tfitmm3_gamma,
+
+    pred.labels = c(
+"Legume",
+"Legume Grass",
+ "Sodosol", "Irrigation"), 
+
+dv.labels = c(
+  "8.8\u00B5m<sup>a</sup>",
+  "30\u00B5m<sup>b</sup>",
+    "97\u00B5m<sup>b</sup>",
+    "300\u00B5m<sup>b</sup>",
+    "3mm<sup>b</sup>"
+  ),
+
+  show.intercept = FALSE,
+show.se = TRUE,
+  show.ci = FALSE,
+  show.p = TRUE,
+  show.r2 = TRUE,
+  show.icc = FALSE,
+  show.re.var = FALSE,
+  show.ngroups = FALSE,
+  show.obs = TRUE,
+  show.aic = FALSE,
+  show.aicc = FALSE,
+  show.loglik = FALSE,
+  show.dev = FALSE,
+  show.fstat = FALSE,
+  digits = 3,
+  CSS = table_css
+)
+
+# -----------------------------
+# Extract table HTML
+# -----------------------------
+row1_html <- tab_row1$page.content
+row2_html <- tab_row2$page.content
+
+# Assemble A4 portrait page
+html <- paste0(
+'<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+
+<style>
+
+@page {
+  size: A4 portrait;
+  margin: 6mm;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 10pt;
+}
+
+.table-block {
+  margin-bottom: 4mm;
+}
+
+.table-block table {
+  width: 100% !important;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 10pt !important;
+}
+
+.table-block table th,
+.table-block table td {
+  font-size: 10pt !important;
+  padding: 2px 3px !important;
+  line-height: 1.0 !important;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+.table-block table th:first-child,
+.table-block table td:first-child {
+  width: 27%;
+}
+
+</style>
+</head>
+
+<body>
+
+<div class="table-block">
+',
+row1_html,
+'
+</div>
+
+<div class="table-block">
+',
+row2_html,
+'
+</div>
+
+</body>
+</html>'
+)
+
+writeLines(
+  html,
+  "pores_treat.html"
+)
+
+browseURL(
+  normalizePath("pores_treat.html")
+)
+
+rmarkdown::pandoc_convert(
+  input = "pores_treat.html",
+  from = "html",
+  to = "docx",
+  output = "pores_treat.docx"
+)
+
+browseURL(
+  normalizePath("pores_treat.docx")
+)
+```
+#6 Soil Water limits
+```{r}
+### DP_0_10 
+#no interaction between cover and irrigation
+Tfit_DP_gamma <- glmmTMB(
+  DP_0_10~ cover+soil  + irrigation +(1|year)+(1|panel_ID),
+  family = Gamma(link = "log"),
+  data = SOIL)
+
+# RAW_10_60
+#no interaction between cover and irrigation
+TfitRAW<-lmer(RAW_10_60~ cover+soil + irrigation+(1|year) +(1|panel_ID)  , data = SOIL )
+
+# DAW_60_200
+#no interaction between cover and irrigation
+TfitDAW<-lmer(DAW_60_200~ cover+soil +irrigation+  (1|year) +(1|panel_ID)  , data = SOIL )
+
+## PAW_200_1500
+#no interaction between cover and irrigation, panel ID removed as was causing singularity
+TfitPAW<-lmer(PAW_200_1500~ cover+soil+ irrigation +  (1|year) , data = SOIL )
+
+### PAWC_10
+#no interaction between cover and irrigation
+TfitPAWC<-lmer(PAWC~ cover+soil + irrigation+ (1|year)  +(1|panel_ID)  , data = SOIL )
+```
+
+##6.6 Soil water limits table (S9)
+```{r}
+# -----------------------------
+# Common settings
+# -----------------------------
+
+table_css <- list(
+  css.table = "font-size: 8pt; width: 100%;",
+  css.thead = "font-size: 8pt;",
+  css.tbody = "font-size: 8pt;",
+  css.firsttablecol = "font-size: 8pt;"
+)
+
+# -----------------------------
+# First row: three models
+# -----------------------------
+
+tab_row1 <- tab_model(Tfit_DP_gamma, TfitRAW, TfitDAW,TfitPAW,   TfitPAWC,
+
+                       pred.labels = c(
+"Legume",
+"Legume Grass",
+ "Sodosol", "Irrigation"), 
+                      
+dv.labels = c(
+  "DP<sup>b</sup>",
+  "RAW<sup>a</sup>",
+  "DAW<sup>a</sup>",
+  "PAW<sup>a</sup>",
+    "PAWC<sup>a</sup>") ,
+
+  show.intercept = FALSE,
+show.se = TRUE,
+  show.ci = FALSE,
+  show.p = TRUE,
+  show.r2 = TRUE,
+  show.icc = FALSE,
+  show.re.var = FALSE,
+  show.ngroups = FALSE,
+  show.obs = TRUE,
+  show.aic = FALSE,
+  show.aicc = FALSE,
+  show.loglik = FALSE,
+  show.dev = FALSE,
+  show.fstat = FALSE,
+digits = 3,
+  CSS = table_css
+)
+
+
+# -----------------------------
+# Extract table HTML
+# -----------------------------
+
+row1_html <- tab_row1$page.content
+
+# -----------------------------
+# Assemble A4 landscape page
+# -----------------------------
+
+html <- paste0(
+"<!DOCTYPE html>
+<html>
+<head>
+<meta charset='UTF-8'>
+
+<style>
+
+@page {
+  size: A4 landscape;
+  margin: 6mm;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: \"Times New Roman\", Times, serif;
+  font-size: 8pt;
+}
+
+.layout {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.layout > tbody > tr > td {
+  width: 100%;
+  vertical-align: top;
+  padding: 0 0 5mm 0;
+}
+
+.layout table {
+width: 100% !important;
+border-collapse: collapse;
+font-size: 10pt !important;
+}
+
+.layout table th,
+.layout table td {
+font-size: 10pt !important;
+padding: 2px 3px !important;
+line-height: 1.0 !important;
+word-wrap: break-word;
+overflow-wrap: anywhere;
+width: auto !important;
+}
+
+</style>
+</head>
+
+<body>
+
+<table class='layout'>
+
+<tr>
+<td>
+",
+row1_html,
+"
+</td>
+</tr>
+
+</table>
+
+</body>
+</html>"
+)
+
+writeLines(
+  html,
+  "limits_bio.html"
+)
+
+browseURL(
+  normalizePath("limits_bio.html")
+)
+
+rmarkdown::pandoc_convert(
+  input = "limits_bio.html",
+  from = "html",
+  to = "docx",
+  output = "limits_bio.docx"
+)
+
+browseURL(
+  normalizePath("limits_bio.docx")
+)
+```
+
+#7 Getting coefficeints from all models
+```{r}
+library(parameters)
+library(purrr)
+extract_site_treatment_effects <- function(model,
+                                           factor_var = "cover",
+                                           site_var = "soil",
+                                           control = "Herbicide") {
+  
+  # Unwrap if the list element contains the fitted model
+  if (is.list(model) && !inherits(model, c("merMod", "glmmTMB"))) {
+    model <- model$model %||% model$fit %||% model[[1]]
+  }
+  
+  emm <- emmeans(
+    model,
+    specs = as.formula(paste0("~ ", factor_var, " | ", site_var))
+  )
+  
+  cont <- contrast(
+    emm,
+    method = "trt.vs.ctrl",
+    ref = control
+  )
+  
+  out <- as.data.frame(summary(cont, infer = c(TRUE, TRUE)))
+  
+  out %>%
+    transmute(
+      Parameter = paste0(
+        .data[[site_var]],
+        ": ",
+        contrast
+      ),
+      Std_Coefficient = estimate,
+      p = p.value,
+      Response = NA_character_,
+      sig = case_when(
+        p < 0.001 ~ "***",
+        p < 0.01  ~ "**",
+        p < 0.05  ~ "*",
+        TRUE      ~ ""
+      ),
+      ModelSet = "Site-specific treatment effects",
+      Predictor = factor_var
+    )
+}
+
+`%||%` <- function(x, y) if (is.null(x)) y else x
+
+models <- list(
+  TOC    = Tfit_TOC,
+  WSA    = Tfit_WSA, 
+  Kun60  = Tfit_Kun60_gamma,
+  Kun10  = Tfit_Kun10_gamma,
+  KunDIF = Tfit_KunDIF_gamma,
+  Ksat   = Tfit_Ksat_gamma,
+  BD     = TfitBD,
+  DP     = Tfit_DP_gamma,
+  RAW    = TfitRAW,
+  DAW    = TfitDAW,
+  PAW    = TfitPAW,
+  PAWC   = TfitPAWC,
+  um.29 = Tfit.29,
+  um.9 = Tfit.9,
+  um1.4 = Tfit1.4,
+  um2.9 = Tfit2.9,
+  um4.8 = Tfit4.8,
+  um8.8 = Tfit8.8,
+  um30 = Tfit30_gamma,
+  um97 = Tfit97_gamma,
+  um300 = Tfit300_gamma,
+  mm3 = Tfitmm3_gamma
+)
+
+
+all_site_treatment_effects <- imap_dfr(
+  models,
+  ~ extract_site_treatment_effects(
+      .x,
+      factor_var = "cover",
+      site_var = "soil",
+      control = "Herbicide"
+    ) %>%
+    mutate(Response = .y)
+)
+
+
+extract_r2 <- function(model) {
+  
+  r2_vals <- performance::r2(model)
+  
+  if ("R2_marginal" %in% names(r2_vals)) {
+    r2_value <- r2_vals$R2_marginal
+    r2_type  <- "Marginal"
+  } else {
+    r2_value <- unlist(r2_vals)[1]
+    r2_type  <- gsub("^R2_", "", names(r2_vals)[1])
+  }
+  
+  tibble(
+    Parameter = paste("R2", r2_type),
+    Std_Coefficient = as.numeric(r2_value),
+    p = NA_real_,
+    Response = NA_character_,
+    sig = NA_character_,
+    ModelSet = "R2",
+    Predictor = NA_character_,
+    R2_type = r2_type
+  )
+}
+
+r2_rows <- imap_dfr(
+  models,
+  ~ extract_r2(.x) %>%
+    mutate(Response = .y)
+)
+
+all_results_treat_new <- bind_rows(
+  all_site_treatment_effects,
+  r2_rows
+)
+
+all_results_treat_new <- all_results_treat_new %>%
+  mutate(
+    Predictor = if_else(
+      str_detect(Parameter, ":"),
+      str_extract(Parameter, "(?<=: ).*(?= -)"),
+      Predictor
+    ),
+    Parameter = if_else(
+      str_detect(Parameter, ":"),
+      str_extract(Parameter, "^[^:]+"),
+      Parameter
+    )
+  )
+
+write.csv(all_results_treat_new,
+          "all_slopes_treat.csv",
+          row.names = FALSE)
+```
+
+#---------------------------
+#Biomass analyses
+#---------------------------
+#03. GLM - BIOMASS
+```{r}
+#TOC - only 1 level of irrigation, only 23 and 24, no interaction between cum_dm and soil
+fit_TOC<-lmer(TOC~ cum_dm_S +  cum_mono_dm_ratio+ soil+(1|yearF) +(1|panel_ID), data = SOIL_bio )
+
+#WSA -  only 22 and 23, only 1 level of irrigation , no interaction between cum_dm and soil. removed year due to negligible variance
+fit_WSA<-lmer(WSA~ cum_dm_S+cum_mono_dm_ratio  +soil+(1|panel_ID), data = SOIL_bio)
+
+## Bulk density
+
+#BD -  21,22 and 23. 2 levels of irrigation, no interaction between soil and cum_dm, year causing singular model so removed
+fit_BD<-lmer(BD~ cum_dm_S+ cum_mono_dm_ratio+soil+irrigation +(1|panel_ID), data = SOIL_bio ) 
+
+```
+##3.1 TOC, WSA, BD table (Table S3)
+```{r}
+# Common settings
+
+table_css <- list(
+  css.table = "font-size: 10pt; width: 100%;",
+  css.thead = "font-size: 10pt;",
+  css.tbody = "font-size: 10pt;",
+  css.firsttablecol = "font-size: 10pt;")
+
+# First row: three models
+
+tab_row1 <- tab_model(fit_TOC, fit_WSA, fit_BD, 
+ pred.labels = c(
+"TOT<sub>cum</sub>",
+"GRASS%<sub>cum</sub>",
+ "Soil", "Irrigation"),
+                      
+dv.labels = c(
+  "TOC",
+  "WSA",
+  "BD") ,
+
+   show.intercept = FALSE,
+show.df = TRUE,
+show.se = TRUE,
+  show.ci = FALSE,
+  show.p = TRUE,
+  show.r2 = TRUE,
+  show.icc = FALSE,
+  show.re.var = FALSE,
+  show.ngroups = FALSE,
+  show.obs = TRUE,
+  show.aic = FALSE,
+  show.aicc = FALSE,
+  show.loglik = FALSE,
+  show.dev = FALSE,
+  show.fstat = FALSE,
+  CSS = table_css
+)
+
+
+# -----------------------------
+# Extract table HTML
+# -----------------------------
+
+row1_html <- tab_row1$page.content
+
+# -----------------------------
+# Assemble A4 landscape page
+# -----------------------------
+
+html <- paste0(
+"<!DOCTYPE html>
+<html>
+<head>
+<meta charset='UTF-8'>
+
+<style>
+
+@page {
+  size: A4 landscape;
+  margin: 6mm;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 10pt;
+}
+
+.layout {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.layout > tbody > tr > td {
+  width: 100%;
+  vertical-align: top;
+  padding: 0 0 5mm 0;
+}
+
+.layout table {
+  width: 100% !important;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 10pt !important;
+}
+
+.layout table th,
+.layout table td {
+  font-size: 10pt !important;
+  padding: 2px 3px !important;
+  line-height: 1.0 !important;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+.layout table th:first-child,
+.layout table td:first-child {
+  width: 27%;
+}
+
+</style>
+</head>
+
+<body>
+
+<table class='layout'>
+
+<tr>
+<td>
+",
+row1_html,
+"
+</td>
+</tr>
+
+<tr>
+<td>
+")
+
+writeLines(
+  html,
+  "TOC_bio.html"
+)
+
+browseURL(
+  normalizePath("TOC_bio.html")
+)
+
+rmarkdown::pandoc_convert(
+  input = "TOC_bio.html",
+  from = "html",
+  to = "docx",
+  output = "TOC_bio.docx"
+)
+
+browseURL(
+  normalizePath("TOC_bio.docx")
+)
+
+```
+##3.2 plot TOC, WSA
+```{r} 
+all_years <- c("2022", "2023", "2024")
+
+shape_vals <- c(
+"2022" = 16,
+"2023" = 17,
+"2024" = 15)
+
+SOIL_bioTOC <- subset(SOIL_bio, !is.na(cum_dm) & !is.na(TOC))
+SOIL_bioWSA <- subset(SOIL_bio, !is.na(cum_dm) & !is.na(WSA))
+
+SOIL_bioTOC$yearF <- factor(SOIL_bioTOC$yearF, levels = all_years)
+SOIL_bioWSA$yearF <- factor(SOIL_bioWSA$yearF, levels = all_years)
+
+TOC_plot <- ggplot(
+SOIL_bioTOC,
+aes(cum_dm, TOC, shape = yearF, colour = soil)
+) +
+geom_point() +
+scale_shape_manual(
+values = shape_vals,
+limits = all_years,
+drop = FALSE
+) +
+labs(
+x = "Cumulative living mulch biomass",
+y = "Total organic C (%)",
+colour = "Site",
+shape = "Year"
+) +
+theme_test(base_size = 11) +
+theme(
+text = element_text(size = 11),
+legend.position = "none"
+)
+
+# Predictions from model
+pred <- ggpredict(fit_WSA, terms = "cum_dm_S")
+
+# Convert prediction x values back to original units
+pred$cum_dm <-
+  pred$x * sd(SOIL_bio$cum_dm, na.rm = TRUE) +
+  mean(SOIL_bio$cum_dm, na.rm = TRUE)
+
+WSA_plot <- ggplot(
+SOIL_bioWSA,
+aes(cum_dm, WSA, shape = yearF, colour = soil)
+) +
+geom_point() +
+  geom_ribbon(
+    data = pred,
+    aes(
+      x = cum_dm,
+      ymin = conf.low,
+      ymax = conf.high
+    ),
+    alpha = 0.2,
+    inherit.aes = FALSE
+  ) +
+
+  geom_line(
+    data = pred,
+    aes(
+      x = cum_dm,
+      y = predicted
+    ),
+    linewidth = 1.2,
+    inherit.aes = FALSE
+  ) +
+scale_shape_manual(
+values = shape_vals,
+limits = all_years,
+drop = FALSE
+) +
+labs(
+x = "Cumulative living mulch biomass",
+y = "Water-stable aggregates (%)",
+colour = "Site",
+shape = "Year"
+) +
+theme_test(base_size = 11) +
+theme(
+text = element_text(size = 11),
+legend.position = "none"
+)
+
+legend_data <- expand.grid(
+yearF = factor(all_years, levels = all_years),
+soil = unique(SOIL_bio$soil)
+)
+
+legend_plot <- ggplot(
+legend_data,
+aes(x = 1, y = 1, shape = yearF, colour = soil)
+) +
+geom_point(size = 3) +
+scale_shape_manual(
+values = shape_vals,
+limits = all_years,
+drop = FALSE
+) +
+labs(
+colour = "Site",
+shape = "Year"
+) +
+theme_bw() +
+theme(
+legend.position = "right"
+)
+
+shared_legend <- get_legend(legend_plot)
+
+combined_plot <- cowplot::plot_grid(
+cowplot::plot_grid(
+TOC_plot,
+WSA_plot,
+ncol = 2
+),
+shared_legend,
+ncol = 2,
+rel_widths = c(1, 0.25)
+)
+
+combined_plot
+
+ggsave(  filename = "WSA_TOC_biomass.jpeg",  plot = combined_plot,  device = "jpeg",  width = 234,  height = 174,  units = "mm",  dpi = 600, bg = "white")
+```
+#04. Conductivity and bulk density
+##4.1 Unsat. hydraulic conductivity (Kun)
+```{r}
+#Kun60 -  21,22 and 23. 2 levels of irrigation
+# no interaction between cum_dm and soil
+
+fit_Kun60_gamma <- glmmTMB(
+  K_mm_hr_6~ cum_dm_S+  cum_mono_dm_ratio+soil+irrigation  +(1|yearF)+(1|panel_ID),
+  family = Gamma(link = "log"),
+  data = SOIL_bio)
+
+#Kun10 -  21, 22 and 23. 2 levels of irrigation, no interaction between cum_dm and soil, removed  PANEL id as it explained negligible variance and lead to singular model
+
+fit_Kun10_gamma <- glmmTMB(
+  K_mm_hr_10~ cum_dm_S+ cum_mono_dm_ratio+soil+irrigation +(1|yearF) ,
+  family = Gamma(link = "log"),
+  data = SOIL_bio)
+
+#Kun change -  21,22 and 23. 2 levels of irrigation, no interaction between cum_dm and soil
+
+fit_KunDIF_gamma <- glmmTMB(
+  KunDIF~ cum_dm_S+  cum_mono_dm_ratio+soil+irrigation+(1|yearF) +(1|panel_ID) ,
+  family = Gamma(link = "log"),
+  data = SOIL_bio)
+
+```
+##4.2 Ksat
+```{r}
+#ksat -  21,22 and 23. 2 levels of irrigation, no interaction between cum_dm and soil
+
+fit_Ksat_gamma <- glmmTMB(
+  Ksat ~ cum_dm_S+ cum_mono_dm_ratio+soil+irrigation+(1|panel_ID),
+  family = Gamma(link = "log"),
+  data = SOIL_bio) #year removed, had negligible variance, causing singulariy
+
+```
+## 4.4 Conductivity  table (S6)
+```{r}
+
+# Common settings
+
+table_css <- list(
+  css.table = "font-size: 10pt; width: 100%;",
+  css.thead = "font-size: 10pt;",
+  css.tbody = "font-size: 10pt;",
+  css.firsttablecol = "font-size: 10pt;")
+
+# First row: three models
+
+tab_row1 <- tab_model(fit_Kun60_gamma, fit_Kun10_gamma, fit_KunDIF_gamma,fit_Ksat_gamma,
+                      
+ pred.labels = c(
+"TOT<sub>cum</sub>",
+"GRASS%<sub>cum</sub>",
+ "Soil", "Irrigation"),
+                      
+dv.labels = c(
+  "K<sub>un-60</sub><sup>b</sup>",
+  "K<sub>un-10</sub><sup>b</sup>",
+  "K<sub>un-60-10</sub><sup>b</sup>",
+      "K<sub>sat</sub><sup>b</sup>") ,
+
+  show.se = TRUE,
+  show.ci = FALSE,
+  show.p = TRUE,
+  show.r2 = TRUE,
+  show.icc = FALSE,
+  show.re.var = FALSE,
+  show.ngroups = FALSE,
+  show.obs = TRUE,
+  show.aic = FALSE,
+  show.aicc = FALSE,
+  show.loglik = FALSE,
+  show.dev = FALSE,
+  show.fstat = FALSE,
+  CSS = table_css
+)
+
+
+# -----------------------------
+# Extract table HTML
+# -----------------------------
+
+row1_html <- tab_row1$page.content
+row2_html <- tab_row2$page.content
+
+# -----------------------------
+# Assemble A4 landscape page
+# -----------------------------
+
+html <- paste0(
+"<!DOCTYPE html>
+<html>
+<head>
+<meta charset='UTF-8'>
+
+<style>
+
+@page {
+  size: A4 landscape;
+  margin: 6mm;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: \"Times New Roman\", Times, serif;
+  font-size: 8pt;
+}
+
+.layout {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.layout > tbody > tr > td {
+  width: 100%;
+  vertical-align: top;
+  padding: 0 0 5mm 0;
+}
+
+.layout table {
+width: 100% !important;
+border-collapse: collapse;
+}
+
+.layout table th,
+.layout table td {
+padding: 2px 3px !important;
+line-height: 1.0 !important;
+word-wrap: break-word;
+overflow-wrap: anywhere;
+width: auto !important;
+}
+</style>
+</head>
+
+<body>
+
+<table class='layout'>
+
+<tr>
+<td>
+",
+row1_html,
+"
+</td>
+</tr>
+
+</table>
+
+</body>
+</html>"
+)
+
+writeLines(
+  html,
+  "KunKsat_bio.html"
+)
+
+browseURL(
+  normalizePath("KunKsat_bio.html")
+)
+
+rmarkdown::pandoc_convert(
+  input = "KunKsat_bio.html",
+  from = "html",
+  to = "docx",
+  output = "KunKsat_bio.docx"
+)
+
+browseURL(
+  normalizePath("KunKsat_bio.docx")
+)
+
+```
+#05. Soil water limits and pores
+##5.1 Soil water limits 
+```{r}
+# DP_0_10 - interaction with cumdm, year removed as causing singularity
+fit_DP_gamma <- glmmTMB(
+  DP_0_10~ cum_dm_S*soil +cum_mono_dm_ratio + irrigation +(1|panel_ID),
+  family = Gamma(link = "log"),
+  data = SOIL_bio)
+
+# RAW_10_60 - no interaction between soil and cumdm 
+fit_RAW<-lmer(RAW_10_60~ cum_dm_S+ cum_mono_dm_ratio +soil+irrigation +(1|yearF) +(1|panel_ID), data = SOIL_bio )
+
+# DAW_60_200 - interaction with cumdm
+fit_DAW<-lmer(DAW_60_200~ cum_dm_S*soil+ cum_mono_dm_ratio+irrigation +(1|yearF)+(1|panel_ID), data = SOIL_bio )
+
+# PAW_200_1500 - no interaction with cumdm
+fit_PAW<-lmer(PAW_200_1500~ cum_dm_S+ cum_mono_dm_ratio+soil+irrigation +(1|yearF)+(1|panel_ID), data = SOIL_bio )
+
+# PAWC - interaction with cumdm
+fit_PAWC<-lmer(PAWC~ cum_dm_S*soil+ cum_mono_dm_ratio+irrigation +(1|yearF)+(1|panel_ID), data = SOIL_bio )
+
+#plotting interaction
+ggplot(SOIL_bio, aes(x = cum_dm, y = PAWC, colour = soil, fill = soil)) +
+  geom_point(alpha = 0.6) +
+  geom_smooth(method = "lm", formula = y ~ x, se = TRUE, alpha = 0.15) +
+  labs(
+    x = "Cumulative DM",
+    y = "PAWC",
+    colour = "Soil",
+    fill = "Soil"
+  ) +
+  theme_minimal()
+
+```
+##5.2 Soil water limits table (S10)
+```{r}
+# -----------------------------
+# Common settings
+# -----------------------------
+
+table_css <- list(
+  css.table = "font-size: 8pt; width: 100%;",
+  css.thead = "font-size: 8pt;",
+  css.tbody = "font-size: 8pt;",
+  css.firsttablecol = "font-size: 8pt;"
+)
+
+# -----------------------------
+# First row
+# -----------------------------
+
+tab_row1 <- tab_model(fit_DP_gamma, fit_RAW, fit_DAW,fit_PAW,   fit_PAWC,
+                      
+ pred.labels = c(
+"TOT<sub>cum</sub>","Site (Sodosol)", 
+"GRASS<sub>%cum</sub>","Irrigation",  "Site x TOT<sub>cum</sub>"),
+                      
+dv.labels = c(
+  "DP<sup>b</sup>",
+  "RAW<sup>a</sup>",
+  "DAW<sup>a</sup>",
+  "PAW<sup>a</sup>",
+    "PAWC<sup>a</sup>") ,
+
+   show.intercept = FALSE,
+show.se = TRUE,
+  show.ci = FALSE,
+  show.p = TRUE,
+  show.r2 = TRUE,
+  show.icc = FALSE,
+  show.re.var = FALSE,
+  show.ngroups = FALSE,
+  show.obs = TRUE,
+  show.aic = FALSE,
+  show.aicc = FALSE,
+  show.loglik = FALSE,
+  show.dev = FALSE,
+  show.fstat = FALSE,
+digits = 3,
+  CSS = table_css
+)
+
+
+# -----------------------------
+# Extract table HTML
+# -----------------------------
+
+row1_html <- tab_row1$page.content
+# -----------------------------
+# Assemble A4 landscape page
+# -----------------------------
+
+html <- paste0(
+"<!DOCTYPE html>
+<html>
+<head>
+<meta charset='UTF-8'>
+
+<style>
+
+@page {
+  size: A4 landscape;
+  margin: 6mm;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-family: \"Times New Roman\", Times, serif;
+  font-size: 8pt;
+}
+
+.layout {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.layout > tbody > tr > td {
+  width: 100%;
+  vertical-align: top;
+  padding: 0 0 5mm 0;
+}
+
+.layout table {
+width: 100% !important;
+border-collapse: collapse;
+}
+
+.layout table th,
+.layout table td {
+padding: 2px 3px !important;
+line-height: 1.0 !important;
+word-wrap: break-word;
+overflow-wrap: anywhere;
+width: auto !important;
+}
+
+</style>
+</head>
+
+<body>
+
+<table class='layout'>
+
+<tr>
+<td>
+",
+row1_html,
+"
+</td>
+</tr>
+
+</table>
+
+</body>
+</html>"
+)
+
+writeLines(
+  html,
+  "limits_bio.html"
+)
+
+browseURL(
+  normalizePath("limits_bio.html")
+)
+
+rmarkdown::pandoc_convert(
+  input = "limits_bio.html",
+  from = "html",
+  to = "docx",
+  output = "limits_bio.docx"
+)
+
+browseURL(
+  normalizePath("limits_bio.docx")
+)
+```
+#6 Pores
+```{r}
+#um.29 - no interaction between cum_dm and soil
+fit_um.29 <- lmer(um.29 ~ cum_dm_S+    cum_mono_dm_ratio +   soil+ irrigation +  (1 | yearF) +    (1 | panel_ID),
+  data = SOIL_bio)
+
+#um.9 - no interaction between cum_dm and soil
+fit_um.9<-lmer(um.9~ cum_dm_S+ cum_mono_dm_ratio+ soil+irrigation   +(1|yearF)+(1|panel_ID), data = SOIL_bio )
+
+#um1.4 -  interaction between cum_dm and soil
+fit_um1.4<-lmer(um1.4~ cum_dm_S*soil+ cum_mono_dm_ratio+irrigation +(1|yearF)+(1|panel_ID), data = SOIL_bio )
+
+#um2.9 - interaction between cum_dm and soil
+fit_um2.9<-lmer(um2.9~ cum_dm_S*soil+ cum_mono_dm_ratio+irrigation +(1|yearF)+(1|panel_ID), data = SOIL_bio )
+
+#um4.8 - interaction between cum_dm and soil
+fit_um4.8<-lmer(um4.8~ cum_dm_S*soil+ cum_mono_dm_ratio+irrigation +(1|yearF)+(1|panel_ID), data = SOIL_bio )
+
+#um8.8 - interaction between cum_dm and soil
+fit_um8.8<-lmer(um8.8~ cum_dm_S*soil+ cum_mono_dm_ratio+irrigation +(1|yearF)+(1|panel_ID), data = SOIL_bio )
+
+
+#um30, right skewed - no interaction between cum_dm and soil
+fit_um30_gamma <- glmmTMB(
+  um30~ cum_dm_S +cum_mono_dm_ratio +soil + irrigation+(1|yearF)+(1|panel_ID),
+  family = Gamma(link = "log"),
+  data = SOIL_bio)
+
+
+#um97, right skewed, interaction between cum_dm and soil, removed year as negligible variance explained and causing singularity
+fit_um97_gamma <- glmmTMB(
+  um97~ cum_dm_S*soil +cum_mono_dm_ratio + irrigation+(1|panel_ID),
+  family = Gamma(link = "log"),
+  data = SOIL_bio)
+
+#um300, right skewed, interaction between cum_dm and soil removed year as negligible variance explained and causing singularity
+fit_um300_gamma <- glmmTMB(
+  um300~ cum_dm_S*soil +cum_mono_dm_ratio + irrigation+(1|panel_ID),
+  family = Gamma(link = "log"),
+  data = SOIL_bio)
+
+#mm3, right skewed, interaction between cum_dm and soil removed year as negligible variance explained and causing singularity
+fit_mm3_gamma <- glmmTMB(
+  mm3~ cum_dm_S*soil +cum_mono_dm_ratio + irrigation+(1|panel_ID) ,
+  family = Gamma(link = "log"),
+  data = SOIL_bio)
+```
+## 6.1 Pore table (S8)
+```{r}
+# -----------------------------
+# Common settings
+# -----------------------------
+
+table_css <- list(
+  css.table = "font-size: 10pt; width: 100%;",
+  css.thead = "font-size: 10pt;",
+  css.tbody = "font-size: 10pt;",
+  css.firsttablecol = "font-size: 10pt;"
+)
+
+# -----------------------------
+# First row: six models
+# -----------------------------
+
+tab_row1 <- tab_model(
+  fit_um.29,
+  fit_um.9,
+  fit_um1.4,
+  fit_um2.9,
+  fit_um4.8,
+  
+pred.labels = c(
+"TOT<sub>cum</sub>",
+"GRASS%<sub>cum</sub>",
+ "Sodosol", "Irrigation", "TOT<sub>cum</sub> x Sodosol" ),
+
+
+  dv.labels = c(
+  "0.29&micro;m<sup>a</sup>",
+  "0.9&micro;m<sup>a</sup>",
+  "1.4&micro;m<sup>a</sup>",
+  "2.9&micro;m<sup>a</sup>",
+  "4.8&micro;m<sup>a</sup>"
+),
+
+  show.intercept = FALSE,
+show.se = TRUE,
+  show.ci = FALSE,
+  show.p = TRUE,
+  show.r2 = TRUE,
+  show.icc = FALSE,
+  show.re.var = FALSE,
+  show.ngroups = FALSE,
+  show.obs = TRUE,
+  show.aic = FALSE,
+  show.aicc = FALSE,
+  show.loglik = FALSE,
+  show.dev = FALSE,
+  show.fstat = FALSE,
+digits = 3,
+  CSS = table_css
+)
+
+# -----------------------------
+# Second row: five models
+# -----------------------------
+
+tab_row2 <- tab_model(
+ fit_um8.8,
+ fit_um30_gamma,
+  fit_um97_gamma,
+  fit_um300_gamma,
+  fit_mm3_gamma,
+ 
+pred.labels = c(
+"TOT<sub>cum</sub>",
+"GRASS%<sub>cum</sub>",
+ "Sodosol", "Irrigation", "TOT<sub>cum</sub> x Sodosol" ),
+
+  dv.labels = c(
+  "8.8\u00B5m<sup>a</sup>",
+  "30\u00B5m <sup>b</sup>",
+    "97\u00B5m <sup>b</sup>",
+    "300\u00B5m <sup>b</sup>",
+    "3mm <sup>b</sup>"
+  ),
+
+  show.intercept = FALSE,
+show.se = TRUE,
+  show.ci = FALSE,
+  show.p = TRUE,
+  show.r2 = TRUE,
+  show.icc = FALSE,
+  show.re.var = FALSE,
+  show.ngroups = FALSE,
+  show.obs = TRUE,
+  show.aic = FALSE,
+  show.aicc = FALSE,
+  show.loglik = FALSE,
+  show.dev = FALSE,
+  show.fstat = FALSE,
+ digits = 3,
+  CSS = table_css
+)
+
+# -----------------------------
+# Extract table HTML
+# -----------------------------
+
+row1_html <- tab_row1$page.content
+row2_html <- tab_row2$page.content
+
+library(stringr)
+
+row1_html <- row1_html |>
+  str_remove_all('width="[^"]*"') |>
+  str_remove_all('width:[^;"]+;')
+
+row2_html <- row2_html |>
+  str_remove_all('width="[^"]*"') |>
+  str_remove_all('width:[^;"]+;')
+# -----------------------------
+# Assemble A4 landscape page
+# -----------------------------
+
+html <- paste0(
+"<!DOCTYPE html>
+<html>
+<head>
+<meta charset='UTF-8'>
+
+<style>
+
+@page {
+  size: A4 landscape;
+  margin: 6mm;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  font-size: 8pt;
+}
+
+.layout {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.layout > tbody > tr > td {
+  width: 100%;
+  vertical-align: top;
+  padding: 0 0 5mm 0;
+}
+
+.layout table {
+width: 100% !important;
+border-collapse: collapse;
+font-size: 10pt !important;
+}
+
+.layout table th,
+.layout table td {
+font-size: 10pt !important;
+padding: 2px 3px !important;
+line-height: 1.0 !important;
+word-wrap: break-word;
+overflow-wrap: anywhere;
+width: auto !important;
+}
+
+</style>
+</head>
+
+<body>
+
+<table class='layout'>
+
+<tr>
+<td>
+",
+row1_html,
+"
+</td>
+</tr>
+
+<tr>
+<td>
+",
+row2_html,
+"
+</td>
+</tr>
+
+</table>
+
+</body>
+</html>"
+)
+
+writeLines(
+  html,
+  "pores_bio.html"
+)
+
+browseURL(
+  normalizePath("pores_bio.html")
+)
+
+rmarkdown::pandoc_convert(
+  input = "pores_bio.html",
+  from = "html",
+  to = "docx",
+  output = "pores_bio.docx",
+  options = c(
+    "--reference-doc=reference.docx"
+  )
+)
+
+browseURL(
+  normalizePath("pores_bio.docx")
+)
+```
+#7 Getting site-specific slopes from all models
+```{r}
+extract_site_slopes <- function(model,
+                                predictors = c("cum_dm_S", "cum_mono_dm_ratio")) {
+  
+  map_dfr(predictors, function(predictor) {
+    
+    trends <- emtrends(
+      model,
+      specs = ~ soil,
+      var = predictor
+    )
+    
+    slope_df <- as.data.frame(trends)
+    tests <- test(trends)
+    
+    slope_df %>%
+      left_join(
+        as.data.frame(tests) %>%
+          dplyr::select(soil, p.value),
+        by = "soil"
+      ) %>%
+      transmute(
+        Parameter = soil,
+        Std_Coefficient = .data[[paste0(predictor, ".trend")]],
+        p = p.value,
+        Response = NA_character_,
+        sig = case_when(
+          p < 0.001 ~ "***",
+          p < 0.01  ~ "**",
+          p < 0.05  ~ "*",
+          TRUE      ~ ""
+        ),
+        ModelSet = "Site-specific slopes",
+        Predictor = predictor
+      )
+  })
+}
+
+models <- list(
+  TOC    = fit_TOC,
+  WSA    = fit_WSA,
+  Kun60  = fit_Kun60_gamma,
+  Kun10  = fit_Kun10_gamma,
+  KunDIF = fit_KunDIF_gamma,
+  Ksat   = fit_Ksat_gamma,
+  BD     = fit_BD,
+  DP     = fit_DP_gamma,
+  RAW    = fit_RAW,
+  DAW    = fit_DAW,
+  PAW    = fit_PAW,
+  PAWC   = fit_PAWC,
+  um.29  = fit_um.29,
+  um.9   = fit_um.9,
+  um1.4  = fit_um1.4,
+  um2.9  = fit_um2.9,
+  um4.8  = fit_um4.8,
+  um8.8  = fit_um8.8,
+  um30   = fit_um30_gamma,
+  um97   = fit_um97_gamma,
+  um300  = fit_um300_gamma,
+  mm3    = fit_mm3_gamma
+)
+
+all_site_slopes <- imap_dfr(
+  models,
+  ~ extract_site_slopes(.x) %>%
+    mutate(Response = .y)
+)
+
+extract_r2 <- function(model) {
+  r2_vals <- performance::r2(model)
+  
+  tibble(
+    Parameter = "R2 marginal",
+    Std_Coefficient = as.numeric(r2_vals$R2_marginal),
+    p = NA_real_,
+    Response = NA_character_,
+    sig = NA_character_,
+    ModelSet = "R2",
+    Predictor = NA_character_
+  )
+}
+
+r2_rows <- imap_dfr(
+  models,
+  ~ extract_r2(.x) %>%
+    mutate(Response = .y)
+)
+
+all_results_bio_new <- bind_rows(
+  all_site_slopes,
+  r2_rows
+)
+setwd("C:/Users/pfrench0/OneDrive - University of Tasmania/04 Grapes/04 Chapter 2 Soil structure/01 Data/00 Shared soil data PFrench")
+write.csv(all_results_bio_new,
+          "all_slopes_bio.csv",
+          row.names = FALSE)
+
+```
+#---------------------------
+#Combined figures and tables
+#---------------------------
+#8 Slopes heatmap by soil - getting data ready
+```{r}
+all_results_bio <- read.csv("all_slopes_bio.csv")
+all_results_treat <- read.csv("all_slopes_treat.csv")
+
+all_results_treat <- all_results_treat %>%
+  mutate(ModelSet = "Treatment")
+all_results_treat <- all_results_treat %>%
+  mutate(
+    Predictor = if_else(is.na(Predictor), "R²", as.character(Predictor))
+  )
+
+all_results_bio <- all_results_bio %>%
+  mutate(ModelSet = "Biomass")
+all_results_bio <- all_results_bio %>%
+  mutate(
+    Predictor = if_else(is.na(Predictor), "R²", as.character(Predictor))
+  )
+
+heatmap_data <- bind_rows(
+  all_results_treat,
+  all_results_bio
+)
+
+heatmap_data <- heatmap_data %>%
+  mutate(
+    Parameter = dplyr::recode(
+      Parameter,
+      "R2 marginal" = "R2",
+      "R2 Marginal" = "R2",
+      "R2 Nagelkerke" = "R2"
+    ),
+    Parameter = factor(
+      Parameter,
+      levels = c("Dermosol", "Sodosol", "R2")
+    )
+  )
+
+heatmap_data <- heatmap_data %>%
+filter(
+(p < 0.05 | is.na(p)))%>%
+  mutate(
+    Response = factor(
+      Response,
+      levels = c(
+        "TOC", "WSA", "Kun60", "Kun10","KunDIF",
+    "Ksat", "BD","DP", "RAW","DAW", "PAW", "PAWC",
+       "um.29", "um.9","um1.4", "um2.9", "um4.8",
+      "um8.8", "um30", "um97","um300","mm3"
+      )
+    )
+  )
+
+
+heatmap_data$ModelSet <- factor(
+heatmap_data$ModelSet,
+levels = c("Treatment", "Biomass"),
+labels = c("Treatment models", "Biomass models")
+)
+
+heatmap_data <- heatmap_data %>%
+  mutate(
+    Response = forcats::fct_recode(
+      Response,
+      "TOC" = "TOC",
+      "Water-stable aggregates" = "WSA",
+      "Kunsat (60 mm)" = "Kun60",
+      "Kunsat (10 mm)" = "Kun10",
+      "Kunsat difference" = "KunDIF",
+      "Ksat" = "Ksat",
+      "BD" = "BD",
+      "DP" = "DP",
+      "RAW" = "RAW",
+      "DAW" = "DAW",
+      "PAW" = "PAW",
+      "PAWC" = "PAWC",
+      "0.29 μm pores" = "um.29",
+      "0.9 μm pores" = "um.9",
+      "1.4 μm pores" = "um1.4",
+      "2.9 μm pores" = "um2.9",
+      "4.8 μm pores" = "um4.8",
+      "8.8 μm pores" = "um8.8",
+      "30 μm pores" = "um30",
+      "97 μm pores" = "um97",
+      "300 μm pores" = "um300",
+      "≥3 mm pores" = "mm3"
+    )
+  )
+
+heatmap_data <- heatmap_data %>%
+  mutate(
+    Predictor = dplyr::recode(
+      Predictor,
+       "cum_mono_dm_ratio"="GRASS%cum" ,
+       "cum_dm_S"="TOTcum" ,
+      "R2" = "R²"
+    )
+  )
+
+heatmap_data <- heatmap_data %>%
+  mutate(
+    ModelSet = forcats::fct_recode(
+      ModelSet,
+      "Treatment" = "Treatment models",
+      "Biomass" = "Biomass models"
+    )
+  )
+
+```
+#8.2 Figure 4
+```{r}
+pore_responses <- c(
+  "0.29 μm pores",
+  "0.9 μm pores",
+  "1.4 μm pores",
+  "2.9 μm pores",
+  "4.8 μm pores",
+  "8.8 μm pores",
+  "30 μm pores",
+  "97 μm pores",
+  "300 μm pores",
+  "≥3 mm pores"
+)
+
+heatmap_data_sans_pores <- heatmap_data %>%
+  filter(!Response %in% pore_responses) %>%
+  droplevels()
+
+heatmap_fig4 <- ggplot() +
+  geom_point(
+    data = filter(
+     heatmap_data_sans_pores,
+      !Predictor %in% c("R²", "R²")
+    ),
+    aes(
+      x = Predictor,
+      y = Response,
+      size = abs(Std_Coefficient),
+      shape = factor(sign(Std_Coefficient),
+                     levels = c(-1, 1),
+                     labels = c("Negative effect", "Positive effect"))
+    ),
+    fill = "black",
+    stroke = 0.3
+  ) +
+  geom_text(
+    data = heatmap_data_sans_pores,
+    aes(
+      x = Predictor,
+      y = Response,
+      label = sig
+    ),
+    colour = "black",
+    size = 3,
+    nudge_x = 0.3
+  ) +
+  scale_shape_manual(
+    values = c(
+      "Negative effect" = 25,  # downward triangle
+      "Positive effect" = 24   # upward triangle
+    )
+  )+
+  geom_text(
+  data = filter(
+    heatmap_data_sans_pores,
+    Predictor == "R² (marginal)",
+    Std_Coefficient <= 0.1
+  ),
+  aes(
+    x = Predictor,
+    y = Response,
+    label = sprintf("%.2f", Std_Coefficient)
+  ),
+  colour = "black",
+  size = 3,
+  fontface = "plain"
+) +
+geom_text(
+  data = filter(
+    heatmap_data_sans_pores,
+    Predictor == "R²",
+    Std_Coefficient > 0.1
+  ),
+  aes(
+    x = Predictor,
+    y = Response,
+    label = sprintf("%.2f", Std_Coefficient)
+  ),
+  colour = "black",
+  size = 3,
+  fontface = "bold"
+) +
+facet_nested(
+  ~ ModelSet + Parameter,
+  labeller = labeller(
+    ModelSet = c(
+      "Treatment" = "Treatment models",
+      "Biomass" = "Biomass models"
+    ),
+    Parameter = c(
+      "Dermosol" = "Dermosol",
+      "Sodosol" = "Sodosol",
+      "R2" = "")),
+  scales = "free_x",
+  space = "free_x")+
+scale_x_discrete(
+  labels = c(
+      "TOTcum × site (Sodosol)" = expression(TOT[cum] %*% site),
+    "TOTcum" = expression(TOT[cum]),
+    "GRASS%cum" = expression("GRASS%"[cum])
+  )
+)+
+ scale_y_discrete(
+  limits = rev(levels(heatmap_data_sans_pores$Response)),
+  labels = c(
+    "TOC" = "TOC",
+    "Water-stable aggregates" = "Water-stable\n aggregates",
+    "Kunsat (60 mm)" = expression(K[unsat]~"(0.6)"),
+    "Kunsat (10 mm)" = expression(K[unsat]~"(0.1)"),
+    "Kunsat difference" = expression(Delta*K[unsat]),
+    "Ksat" = expression(K[sat]),
+      "BD" = "BD",
+      "DP" = "DP",
+      "RAW" = "RAW",
+      "DAW" = "DAW",
+      "PAW" = "PAW",
+      "PAWC" = "PAWC"
+  ))+
+  geom_hline(
+  yintercept = c(0, 5.5, 10.5, 12.5),
+  linewidth = 0.3
+)+
+ theme_test(base_size = 8) +
+theme(
+  strip.text.x = element_text(size = 8, face = "plain"),
+  ggh4x.facet.nesttext.x = element_text(size = 10, face = "plain"),
+  strip.background = element_blank(),
+
+  axis.text.x = element_text(angle = 45, hjust = 1,
+    vjust = 1,
+                             size = 8),
+  axis.text.y = element_text(size = 8, hjust = 1),
+
+  axis.title.x = element_text(size = 10),
+  axis.title.y = element_blank(),
+
+  plot.title = element_text(size = 10),
+  plot.subtitle = element_text(size = 8),
+
+  panel.border = element_blank(),
+  panel.spacing.x = unit(0, "mm"),
+  legend.position = "none"
+)
+
+heatmap_fig4
+
+labels <- ggplot() +
+  annotate("text",
+           x = 0.15, y = 0.5,
+           label = "Response",
+           angle = 90,
+           fontface = "plain",
+           size = 3.5) +
+  annotate("text",
+           x = 1.5, y = 0.91,
+           label = "Soil\nChemistry",
+           angle = 90,
+           fontface = "plain",
+           size = 2.8) +
+  annotate("text",
+           x = 1.5, y = 0.65,
+           label = "Hydraulic\nConductivity",
+           angle = 90,
+           fontface = "plain",
+           size = 2.8) +
+  annotate("text",
+           x = 1.5, y = .3,
+           label = "Soil water\nlimits",
+           angle = 90,
+           fontface = "plain",
+           size = 2.8) +
+
+  coord_cartesian(xlim = c(0, 2), ylim = c(0, 1)) +
+  theme_void()
+
+fig4 <- cowplot::plot_grid(
+  labels,
+  heatmap_fig4,
+  nrow = 1,
+  rel_widths = c(0.09, 1)
+)
+
+fig4
+
+ggsave(  filename = "fig4heatmap.jpeg",  plot = fig4,  device = "jpeg",  width = 174,  height = 174,  units = "mm",  dpi = 600, bg = "white")
+```
+#8.3 Figure S4
+```{r}
+
+pore_responses <- c(
+  "0.29 μm pores",
+  "0.9 μm pores",
+  "1.4 μm pores",
+  "2.9 μm pores",
+  "4.8 μm pores",
+  "8.8 μm pores",
+  "30 μm pores",
+  "97 μm pores",
+  "300 μm pores",
+  "≥3 mm pores"
+)
+
+heatmap_data_pores <- heatmap_data %>%
+  filter(Response %in% pore_responses) %>%
+  droplevels()
+
+heatmap_data_pores <- heatmap_data_pores %>%
+ filter(ModelSet == "Biomass")
+
+heatmap_figS4 <- ggplot() +
+ geom_point(
+    data = filter(
+      heatmap_data_pores,
+      !Predictor %in% c("R²", "R²")
+    ),
+    aes(
+      x = Predictor,
+      y = Response,
+      size = abs(Std_Coefficient),
+      shape = factor(sign(Std_Coefficient),
+                     levels = c(-1, 1),
+                     labels = c("Negative effect", "Positive effect"))
+    ),
+    fill = "black",
+    stroke = 0.3
+  ) +
+  geom_text(
+    data = heatmap_data_pores,
+    aes(
+      x = Predictor,
+      y = Response,
+      label = sig
+    ),
+    colour = "black",
+    size = 3,
+    nudge_x = 0.3
+  ) +
+  scale_shape_manual(
+    values = c(
+      "Negative effect" = 25,  # downward triangle
+      "Positive effect" = 24   # upward triangle
+    )
+  )+
+  geom_text(
+  data = filter(
+    heatmap_data_pores,
+    Predictor == "R²",
+    Std_Coefficient <= 0.1
+  ),
+  aes(
+    x = Predictor,
+    y = Response,
+    label = sprintf("%.2f", Std_Coefficient)
+  ),
+  colour = "black",
+  size = 3,
+  fontface = "plain"
+) +
+geom_text(
+  data = filter(
+    heatmap_data_pores,
+    Predictor == "R²",
+    Std_Coefficient > 0.1
+  ),
+  aes(
+    x = Predictor,
+    y = Response,
+    label = sprintf("%.2f", Std_Coefficient)
+  ),
+  colour = "black",
+  size = 3,
+  fontface = "bold"
+) +
+facet_nested(
+  ~ Parameter,
+  labeller = labeller(
+    Parameter = c(
+      "Dermosol" = "Dermosol",
+      "Sodosol" = "Sodosol",
+      "R2" = ""
+    )
+  ),
+  scales = "free_x",
+  space = "free_x")+
+scale_x_discrete(
+  labels = c(
+      "TOTcum × site (Sodosol)" = expression(TOT[cum] %*% site),
+    "TOTcum" = expression(TOT[cum]),
+    "GRASS%cum" = expression("GRASS%"[cum])
+  )
+)+
+ scale_y_discrete(
+  limits = rev(levels(heatmap_data_pores$Response)),
+  labels = c(
+      "0.29 μm pores" = "0.29 μm",
+      "0.9 μm pores" = "0.9 μm",
+      "1.4 μm pores" = "1.4 μm",
+      "2.9 μm pores" = "2.9 μm",
+      "4.8 μm pores" = "4.8 μm",
+      "8.8 μm pores" = "8.8 μm",
+      "30 μm pores" = "30 μm",
+      "97 μm pores" = "97 μm",
+      "300 μm pores" = "300 μm",
+      "≥3 mm pores" = "≥3 mm"
+  ))+
+  geom_hline(
+  yintercept = c(0, 10.5),
+  linewidth = 0.3
+)+
+ theme_test(base_size = 8) +
+theme(
+  strip.text.x = element_text(size = 8, face = "plain"),
+  ggh4x.facet.nesttext.x = element_text(size = 10, face = "plain"),
+  strip.background = element_blank(),
+
+  axis.text.x = element_text(angle = 45, hjust = 1,
+    vjust = 1,
+                             size = 8),
+  axis.text.y = element_text(size = 8, hjust = 1),
+
+  axis.title.x = element_text(size = 10),
+  axis.title.y = element_blank(),
+
+  plot.title = element_text(size = 10),
+  plot.subtitle = element_text(size = 8),
+
+  panel.border = element_blank(),
+  panel.spacing.x = unit(0, "mm"),
+  legend.position = "none"
+)
+
+heatmap_figS4
+
+labels <- ggplot() +
+  annotate("text",
+           x = 0.5, y = 0.5,
+           label = "Pore size range response",
+           angle = 90,
+           fontface = "plain",
+           size = 3.5) +
+  coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+  theme_void()
+
+plot_S4 <- cowplot::plot_grid(
+  labels,
+  heatmap_figS4,
+  nrow = 1,
+  rel_widths = c(0.09, 1)
+)
+
+plot_S4
+
+setwd("C:/Users/pfrench0/OneDrive - University of Tasmania/04 Grapes/04 Chapter 2 Soil structure/01 Data/00 Shared soil data PFrench/02 plots")
+ggsave(  filename = "heatmap_figS4.jpeg",  plot = plot_S4,  device = "jpeg",  width = 174,  height = 174,  units = "mm",  dpi = 600, bg = "white")
+```
