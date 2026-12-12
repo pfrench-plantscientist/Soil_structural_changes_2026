@@ -11,10 +11,8 @@ This repository contains the code and data used in the analysis of soil structur
 
 - `2604_SOIL_data/`  
   - Raw and cleaned data used in the analyses.
-- `2603 SOIL biomass script.Rmd/`  
-  - R script for data cleaning and statistical modelling with living mulch biomass as independant variable
-- `2604 SOIL treatment script.Rmd/`  
-  - R script for data cleaning and statistical modelling with living mulch treatment as independant variable
+- `2612 SOIL script.Rmd/`  
+  - R script for data cleaning and statistical modelling with living mulch biomass and treatments as independent variables
 - `SOIL data dictionary/`  
   - Data dictionary for data in `2604_SOIL_data/`
 
